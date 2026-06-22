@@ -1,5 +1,7 @@
 # sml-sqlite
 
+[![CI](https://github.com/sjqtentacles/sml-sqlite/actions/workflows/ci.yml/badge.svg)](https://github.com/sjqtentacles/sml-sqlite/actions/workflows/ci.yml)
+
 Pure [Standard ML](https://en.wikipedia.org/wiki/Standard_ML) reader for the
 **SQLite database file format** — with **zero dependencies**. It parses a real,
 `sqlite3`-produced `.db` file (no FFI, no C library) and answers a small subset
