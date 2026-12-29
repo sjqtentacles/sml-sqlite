@@ -203,6 +203,168 @@ struct
                  (fn () => Db.query udb "SELECT * FROM nope")
       val () = checkRaises "query unknown column raises"
                  (fn () => Db.query udb "SELECT bogus FROM users")
+
+      (* raises [Db] specifically: a raw Subscript or Overflow, or a value,
+         is a failure *)
+      fun checkDb name thunk =
+        check name ((ignore (thunk ()); false) handle Db.Db _ => true | _ => false)
+
+      (* =============================================================
+         schema.db, quoted.db: one table per schema form (SQL in the README)
+         ============================================================= *)
+      val () = section "schema.db - CREATE TABLE forms"
+      fun fileCheck file (table, cols, rows) =
+        let
+          val sdb = Db.openFile ("test/fixtures/" ^ file)
+        in
+          checkStringList (table ^ " columns") (cols, Db.columns sdb table);
+          checkRows (table ^ " rows") (rows, Db.query sdb ("SELECT * FROM " ^ table))
+        end
+        handle Db.Db m => check (table ^ ": " ^ m) false
+      val sdbCheck = fileCheck "schema.db"
+      val min64 = ~ (IntInf.<< (1, 0w63))
+      val () = sdbCheck ("kv", ["key", "value"], [[Db.Text "a", Db.Text "b"]])
+      val () = sdbCheck ("negid", ["id", "n"],
+                 [[Db.Int min64, Db.Int 4], [Db.Int ~1, Db.Int 5],
+                  [Db.Int (~1 - min64), Db.Int 6]])
+      val () = sdbCheck ("aff", ["x", "y", "z"], [[Db.Real 3.0, Db.Real 4.0, Db.Int 5]])
+      val () = sdbCheck ("key1", ["id", "name"], [[Db.Int 7, Db.Text "a"]])
+      val () = sdbCheck ("key2", ["id", "name"], [[Db.Int 8, Db.Text "b"]])
+      (* neither of these keys aliases the rowid, so NULL is the real value *)
+      val () = sdbCheck ("key3", ["id", "name"], [[Db.Null, Db.Text "c"]])
+      val () = sdbCheck ("key4", ["id", "name"], [[Db.Null, Db.Text "d"]])
+      val () = fileCheck "quoted.db" ("odd", ["id", "first name", "b,c"],
+                 [[Db.Int 1, Db.Text "a", Db.Real 2.0]])
+      (* the first row predates every column but [a] *)
+      val () = sdbCheck ("dflt", ["a", "c", "d", "e", "f", "g", "h"],
+                 [[Db.Int 1, Db.Int 7, Db.Text "it's", Db.Real ~2.0, Db.Text "1.50",
+                   blob [0x00, 0xFF], Db.Null],
+                  [Db.Int 2, Db.Null, Db.Text "z", Db.Real 1.5, Db.Text "q",
+                   Db.Null, Db.Int 9]])
+      fun sdbQuery q () = Db.query (Db.openFile "test/fixtures/schema.db") q
+      fun checkQuery name (rows, q) =
+        checkRows name (rows, sdbQuery q () handle Db.Db m => [[Db.Text ("Db: " ^ m)]])
+      val () = checkRows "quoted names in SELECT"
+                 ([[Db.Real 2.0, Db.Text "a"]],
+                  Db.query (Db.openFile "test/fixtures/quoted.db")
+                    "SELECT [b,c], \"first name\" FROM `odd`" handle Db.Db _ => [])
+      val () = checkQuery "columns after a virtual one"
+                 ([[Db.Int 3, Db.Int 6, Db.Real 4.0]], "SELECT a, s, b FROM gen")
+      val () = checkDb "a virtual column raises Db" (sdbQuery "SELECT v FROM gen")
+      val () = checkDb "SELECT * over a virtual column raises Db" (sdbQuery "SELECT * FROM gen")
+
+      val () = section "files outside the supported subset"
+      val () = checkDb "overflow row low on its page raises Db"
+                 (fn () => Db.openFile "test/fixtures/overflow.db")
+      val () = checkDb "UTF-16 database raises Db"
+                 (fn () => Db.openFile "test/fixtures/utf16.db")
+      fun vdb () = Db.openFile "test/fixtures/virtual.db"
+      val () = checkRows "ordinary table beside a virtual one"
+                 ([[Db.Real 3.0]],
+                  Db.query (vdb ()) "SELECT * FROM t" handle _ => [])
+      val () = check "virtual table is listed"
+                 (List.exists (fn t => t = "f") (Db.tables (vdb ())) handle _ => false)
+      val () = checkDb "querying a virtual table raises Db"
+                 (fn () => Db.query (vdb ()) "SELECT * FROM f")
+      val () = checkDb "querying a WITHOUT ROWID table raises Db"
+                 (fn () => Db.query (vdb ()) "SELECT * FROM f_config" before ignore (Db.tables (vdb ())))
+
+      val () = section "corrupt files raise Db"
+      val slurp = fn path =>
+        let val ins = BinIO.openIn path
+            val v = BinIO.inputAll ins
+        in BinIO.closeIn ins; v end
+      val bigImage = slurp "test/fixtures/big.db"
+      fun patch edits =
+        Word8Vector.mapi
+          (fn (i, b) => case List.find (fn (j, _) => i = j) edits of
+                            SOME (_, x) => Word8.fromInt x | NONE => b)
+          bigImage
+      fun badOpen name v = checkDb name (fn () => Db.openBytes v)
+      fun byte i = Word8.toInt (Word8Vector.sub (bigImage, i))
+      val () = badOpen "magic followed by zeros"
+                 (Word8Vector.concat [Byte.stringToBytes "SQLite format 3\^@",
+                                      Word8Vector.tabulate (84, fn _ => 0w0)])
+      val () = badOpen "99-byte file" (Word8Vector.tabulate (99, fn _ => 0w0))
+      val () = badOpen "header only"
+                 (Word8VectorSlice.vector (Word8VectorSlice.slice (bigImage, 0, SOME 100)))
+      val () = badOpen "truncated in the middle"
+                 (Word8VectorSlice.vector (Word8VectorSlice.slice (bigImage, 0, SOME 1000)))
+      val () = badOpen "page size 513" (patch [(16, 2), (17, 1)])
+      (* page 2 is the interior root of [nums]; its right-child pointer is at
+         offset 8 of the page *)
+      val () = checkInt "page 2 is interior" (5, byte 512)
+      val right = 512 + 8
+      val () = badOpen "interior page that is its own child"
+                 (patch [(right, 0), (right + 1, 0), (right + 2, 0), (right + 3, 2)])
+      val () = badOpen "child page 0"
+                 (patch [(right, 0), (right + 1, 0), (right + 2, 0), (right + 3, 0)])
+      val () = badOpen "child page 2^32-1"
+                 (patch [(right, 255), (right + 1, 255), (right + 2, 255), (right + 3, 255)])
+      (* first schema cell: overwrite its payload length with 2^64-1 *)
+      val cell = byte 108 * 256 + byte 109
+      val () = badOpen "payload length 2^64-1"
+                 (patch (List.tabulate (9, fn i => (cell + i, 255))))
+      val () = checkDb "varint decode past the end"
+                 (fn () => Db.Varint.decode (bytes [0x81], 0))
+      val () = checkDb "varint decode at a negative offset"
+                 (fn () => Db.Varint.decode (bytes [0x81], ~1))
+
+      val () = section "query - strict parsing"
+      fun badQuery q = checkDb q (fn () => Db.query udb q)
+      val () = List.app badQuery
+                 ["SELECT * FROM users LIMIT 1", "SELECT * FROM users ORDER BY name",
+                  "SELECT * FROM users WHERE name IS NULL", "SELECT * FROM users, t2",
+                  "SELECT id name FROM users", "SELECT FROM users", "SELECT id, FROM users",
+                  "SELECT , id FROM users", "SELECT * FROM", "SELECT * ; FROM users",
+                  "SELECT * FROM users; SELECT * FROM users"]
+      val () = checkRows "names ignore ASCII case, comments are skipped"
+                 ([[Db.Text "alice"], [Db.Text "bob"], [Db.Text "carol"]],
+                  Db.query udb "SELECT NAME -- c\n FROM /* t */ Users;" handle Db.Db _ => [])
+      val () = checkStringList "columns ignores case"
+                 (["id", "name", "score"], Db.columns udb "USERS" handle Db.Db _ => [])
+
+      val () = section "exec - strict parsing"
+      fun badExec s = checkDb s (fn () => Db.exec db5 s)
+      val () = List.app badExec
+                 ["INSERT INTO pets (nme) VALUES ('x')", "INSERT INTO pets VALUES (1)",
+                  "INSERT INTO pets VALUES (1, 'a', 2.0, 3)",
+                  "INSERT INTO pets (id, name) VALUES (1)",
+                  "INSERT INTO pets VALUES (1, 'a', 2.0),",
+                  "INSERT INTO pets (id) VALUES (1,)", "INSERT INTO pets (id) VALUES ()",
+                  "INSERT INTO misc VALUES (1-2, NULL, NULL)",
+                  "INSERT INTO misc VALUES (12.5.7, NULL, NULL)",
+                  "INSERT INTO misc VALUES (1e, NULL, NULL)",
+                  "INSERT INTO misc VALUES (1e+, NULL, NULL)",
+                  "INSERT INTO misc VALUES (- -1, NULL, NULL)",
+                  "INSERT INTO misc VALUES (12ab, NULL, NULL)",
+                  "CREATE TABLE pets (id INTEGER)", "CREATE TABLE PETS (id INTEGER)",
+                  "CREATE TABLE t2 (a INTEGER,)", "CREATE TABLE t2 ()",
+                  "CREATE TABLE t2 AS SELECT 1"]
+      fun execRows stmts q =
+        Db.query (List.foldl (fn (s, d) => Db.exec d s) db5 stmts) q
+        handle Db.Db m => [[Db.Text ("Db: " ^ m)]]
+      val () = checkRows "INSERT with a column list in any case"
+                 ([[Db.Null, Db.Text "x", Db.Real 3.0]],
+                  List.drop (execRows ["INSERT INTO Pets (WEIGHT, name) VALUES (3, 'x')"]
+                               "SELECT * FROM pets", 2)
+                  handle Subscript => [])
+      val () = checkRows "number forms"
+                 ([[Db.Real 5.0, Db.Real 0.5, Db.Real ~150.0], [Db.Int 6, Db.Int ~5, Db.Int 16],
+                   [Db.Int min64, Db.Real 0.0, Db.Real 0.0]],
+                  execRows ["CREATE TABLE n (a, b, c)",
+                            "INSERT INTO n VALUES (5., .5, -1.5E+2), (+6, - 5, 0x10), \
+                            \(-9223372036854775808, 1e-99999999999, 0e99999999999)"]
+                    "SELECT * FROM n")
+      val () = check "real literal too large is infinity"
+                 (case execRows ["CREATE TABLE n (a)", "INSERT INTO n VALUES (1e99999999999)"]
+                         "SELECT a FROM n" of
+                      [[Db.Real r]] => Real.== (r, Real.posInf) | _ => false)
+      val db6 = Db.exec Db.empty "CREATE TABLE IF NOT EXISTS pets (id INTEGER)"
+      val () = checkStringList "IF NOT EXISTS creates" (["pets"], Db.tables db6)
+      val () = checkStringList "IF NOT EXISTS keeps an existing table"
+                 (["id"], let val d = Db.exec db6 "CREATE TABLE IF NOT EXISTS Pets (a TEXT)"
+                          in if Db.tables d = ["pets"] then Db.columns d "pets" else [] end)
     in () end
 
   fun run () = (reset (); runAll (); Harness.run ())

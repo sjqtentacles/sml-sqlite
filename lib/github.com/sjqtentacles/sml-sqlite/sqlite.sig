@@ -7,9 +7,13 @@
 
    Scope (see README for the full statement):
      - Reads table b-tree pages (leaf 0x0d and interior 0x05); index pages
-       and overflow pages are not handled.
-     - Text encoding is assumed to be UTF-8 (encoding 1).
-     - [query] understands `SELECT * FROM t` and `SELECT a, b FROM t`.
+       are not handled, and a row that spills onto overflow pages raises [Db].
+     - Text encoding is UTF-8 (encoding 1); a UTF-16 database raises [Db].
+     - Virtual and WITHOUT ROWID tables are listed, but querying one raises
+       [Db], as does selecting a VIRTUAL generated column.
+     - [query] understands `SELECT * FROM t` and `SELECT a, b FROM t`, and
+       raises [Db] on any further clause.
+     - Table and column names compare without regard to ASCII case.
      - [exec] is an in-memory statement executor (CREATE TABLE / INSERT)
        that mutates the model and returns a new [db]; it does NOT serialise
        back to SQLite file bytes. It exists so writes round-trip through this
@@ -56,14 +60,17 @@ sig
   val query     : db -> string -> row list
 
   (* Execute one simple statement against the in-memory model, returning the
-     updated database.  Supported: `CREATE TABLE t (col TYPE, ...)` and
-     `INSERT INTO t [ (cols) ] VALUES (lit, ...)`. *)
+     updated database.  Supported: `CREATE TABLE [IF NOT EXISTS] t (col TYPE,
+     ...)` and `INSERT INTO t [ (cols) ] VALUES (lit, ...), ...`.  Raises [Db]
+     if the table already exists, a column is unknown, or a row has the wrong
+     number of values. *)
   val exec      : db -> string -> db
 
   (* The SQLite native varint codec, exposed for testing.  [encode] takes a
      value in [0, 2^64) (negatives are reinterpreted as unsigned 64-bit) and
      returns its 1..9 byte big-endian encoding.  [decode] reads from the
-     given offset and returns the value plus the number of bytes consumed. *)
+     given offset and returns the value plus the number of bytes consumed;
+     it raises [Db] if the varint runs past the end of the vector. *)
   structure Varint :
   sig
     val encode : IntInf.int -> Word8Vector.vector
