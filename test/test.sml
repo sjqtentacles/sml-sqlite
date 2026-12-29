@@ -255,7 +255,7 @@ struct
 
       val () = section "files outside the supported subset"
       val () = checkDb "overflow row low on its page raises Db"
-                 (fn () => Db.openFile "test/fixtures/overflow.db")
+                 (fn () => Db.query (Db.openFile "test/fixtures/overflow.db") "SELECT * FROM t")
       val () = checkDb "UTF-16 database raises Db"
                  (fn () => Db.openFile "test/fixtures/utf16.db")
       fun vdb () = Db.openFile "test/fixtures/virtual.db"
@@ -268,6 +268,22 @@ struct
                  (fn () => Db.query (vdb ()) "SELECT * FROM f")
       val () = checkDb "querying a WITHOUT ROWID table raises Db"
                  (fn () => Db.query (vdb ()) "SELECT * FROM f_config" before ignore (Db.tables (vdb ())))
+
+      (* a table that cannot be decoded does not take the others with it *)
+      fun partial q () = Db.query (Db.openFile "test/fixtures/partial.db") q
+      val () = checkRows "table beside undecodable ones"
+                 ([[Db.Int 1]], partial "SELECT * FROM ok" () handle _ => [])
+      val () = checkStringList "undecodable tables keep their columns"
+                 (["a", "c"], Db.columns (Db.openFile "test/fixtures/partial.db") "odd"
+                              handle _ => [])
+      val () = checkDb "table with an overflow row raises Db when queried"
+                 (partial "SELECT * FROM spill")
+      val () = checkDb "table needing an unsupported DEFAULT raises Db when queried"
+                 (partial "SELECT * FROM odd")
+      val () = check "a REAL column's DEFAULT -0.0 reads as positive zero"
+                 ((case partial "SELECT r FROM zero" () of
+                       [[Db.Real r]] => Real.== (r, 0.0) andalso not (Real.signBit r)
+                     | _ => false) handle _ => false)
 
       val () = section "corrupt files raise Db"
       val slurp = fn path =>

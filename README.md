@@ -56,10 +56,10 @@ single-file database, not reimplementing all of SQLite:
   that writes round-trip back through this library's own reader. It does **not**
   serialise to SQLite file bytes — there is no byte-level *writer*.
 - **Not handled**: index b-trees, overflow pages (large rows), the freelist,
-  WAL/journal files, and non-UTF-8 encodings. A row that would spill onto an
-  overflow page raises `Db`, and so does opening a UTF-16 database. Virtual
-  tables, `WITHOUT ROWID` tables and `VIRTUAL` generated columns do not stop a
-  file from opening, but querying one raises `Db`.
+  WAL/journal files, and non-UTF-8 encodings. Opening a UTF-16 database raises
+  `Db`. Virtual tables, `WITHOUT ROWID` tables, `VIRTUAL` generated columns and
+  tables with a row that spills onto an overflow page do not stop a file from
+  opening, but querying one raises `Db`.
 
 ## Install
 
@@ -211,8 +211,8 @@ sqlite3 test/fixtures/users.db \
    INSERT INTO users VALUES(1,'alice',1.5),(2,'bob',2.25),(3,'carol',3.0);"
 ```
 
-`schema.db`, `quoted.db`, `overflow.db`, `utf16.db` and `virtual.db` were written
-by SQLite 3.51.2 (through Python's `sqlite3` module), also with `page_size=512`,
+`schema.db`, `quoted.db`, `overflow.db`, `utf16.db`, `virtual.db` and
+`partial.db` were written by SQLite 3.51.2 (through Python's `sqlite3` module), also with `page_size=512`,
 from this SQL:
 
 ```sql
@@ -266,6 +266,18 @@ CREATE TABLE t(a REAL);
 INSERT INTO t VALUES(3.0);
 CREATE VIRTUAL TABLE f USING fts5(body);
 INSERT INTO f VALUES('hello');
+
+-- partial.db (two of its four tables cannot be decoded)
+CREATE TABLE ok(a INTEGER);
+INSERT INTO ok VALUES(1);
+CREATE TABLE spill(a TEXT);
+INSERT INTO spill VALUES('a' x 440), ('b' x 478);
+CREATE TABLE odd(a INTEGER);
+INSERT INTO odd VALUES(1);
+ALTER TABLE odd ADD COLUMN c INTEGER DEFAULT (CAST('5' AS INTEGER));
+CREATE TABLE zero(a INTEGER);
+INSERT INTO zero VALUES(1);
+ALTER TABLE zero ADD COLUMN r REAL DEFAULT -0.0;
 ```
 
 Coverage includes hand-checked SQLite varint vectors and round trips (including
@@ -281,7 +293,7 @@ make test        # MLton
 make test-poly   # Poly/ML
 ```
 
-Both compilers report `131 passed, 0 failed`, with byte-identical output.
+Both compilers report `136 passed, 0 failed`, with byte-identical output.
 
 ## Layout
 

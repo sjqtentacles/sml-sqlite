@@ -7,7 +7,8 @@
 
    Scope (see README for the full statement):
      - Reads table b-tree pages (leaf 0x0d and interior 0x05); index pages
-       are not handled, and a row that spills onto overflow pages raises [Db].
+       are not handled, and querying a table with a row that spills onto
+       overflow pages raises [Db].
      - Text encoding is UTF-8 (encoding 1); a UTF-16 database raises [Db].
      - Virtual and WITHOUT ROWID tables are listed, but querying one raises
        [Db], as does selecting a VIRTUAL generated column.

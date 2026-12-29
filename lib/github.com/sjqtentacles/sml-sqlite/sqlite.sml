@@ -23,6 +23,10 @@ struct
 
   exception Db of string
 
+  (* Internal: a well-formed table this reader cannot decode.  It makes that
+     one table unreadable and never leaves [openBytes]. *)
+  exception Unsupported of string
+
   fun isNull Null = true | isNull _ = false
 
   (* every byte of a file is read through here, so running off the end of a
@@ -233,7 +237,7 @@ struct
                 (* a table-leaf payload spills when it exceeds usable - 35,
                    wherever on the page the cell happens to sit *)
                 val () = if payloadLen > IntInf.fromInt (usable - 35)
-                         then raise Db "record spans overflow pages (unsupported)"
+                         then raise Unsupported "record spans overflow pages (unsupported)"
                          else ()
                 val len = IntInf.toInt payloadLen
                 val () = if recStart + len > base + usable
@@ -530,7 +534,11 @@ struct
                         | Real _ => Text text
                         | _ => v)
         | AffBlob => v
-        | AffReal => (case numeric v of Int n => Real (Real.fromLargeInt n) | v' => v')
+          (* SQLite drops the sign of a zero here *)
+        | AffReal => (case numeric v of
+                          Int n => Real (Real.fromLargeInt n)
+                        | Real r => Real (if Real.== (r, 0.0) then 0.0 else r)
+                        | v' => v')
         | _ => integral (numeric v)
     end
 
@@ -728,7 +736,7 @@ struct
                 | [] =>
                     (case #default c of
                          SOME d => applyCol (c, rowid, d) :: go (cs, [])
-                       | NONE => raise Db ("unsupported DEFAULT on column " ^ #name c))
+                       | NONE => raise Unsupported ("unsupported DEFAULT on column " ^ #name c))
     in go (cols, raws) end
 
   (* =================================================================
@@ -763,7 +771,7 @@ struct
                          sql)
                | _ => NONE)
         | _ => NONE)
-      (collectTable (img, 1))
+      (collectTable (img, 1) handle Unsupported why => raise Db ("schema: " ^ why))
 
   fun openImage v : image =
     let
@@ -795,6 +803,9 @@ struct
               else { name = name, columns = columns, unreadable = NONE,
                      rows = List.map (fn (rowid, raws) => buildRow (columns, rowid, raws))
                                      (collectTable (img, rootpage)) }
+                   handle Unsupported why =>
+                     { name = name, columns = columns, rows = [],
+                       unreadable = SOME (why ^ ": " ^ name) }
             end
     in { pageSize = #pageSz img, tables = List.map table (parseSchema img) } end
 
