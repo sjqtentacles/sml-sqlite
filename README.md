@@ -293,7 +293,7 @@ make test        # MLton
 make test-poly   # Poly/ML
 ```
 
-Both compilers report `136 passed, 0 failed`, with byte-identical output.
+Both compilers report `137 passed, 0 failed`, with byte-identical output.
 
 ## Layout
 
