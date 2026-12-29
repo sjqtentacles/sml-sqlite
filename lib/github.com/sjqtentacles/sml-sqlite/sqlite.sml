@@ -263,6 +263,30 @@ struct
      Numeric literals
      ================================================================= *)
 
+  (* Real.fromString, but right on Poly/ML 5.9.2 for arm64 too: that returns
+     half the value of many decimals that round to a power of two, such as
+     2.220446049250313E~16 or 9223372036854775808.0. Text cut to 3 significant
+     digits is not misread and is at most 1% low, which is enough to tell. Where
+     Real.fromString is right this changes nothing. *)
+  fun realFromString s =
+    case Real.fromString s of
+      NONE => NONE
+    | SOME r =>
+        if not (Real.== (Real.abs (#man (Real.toManExp r)), 0.5)) then SOME r
+        else
+          let
+            fun cut (_, []) = []
+              | cut (n, c :: cs) =
+                  if c = #"e" orelse c = #"E" then c :: cs
+                  else if not (Char.isDigit c) orelse (n = 0 andalso c = #"0")
+                  then c :: cut (n, cs)
+                  else (if n < 3 then c else #"0") :: cut (n + 1, cs)
+          in
+            case Real.fromString (String.implode (cut (0, String.explode s))) of
+              SOME low => if Real.abs low > 1.5 * Real.abs r then SOME (2.0 * r) else SOME r
+            | NONE => SOME r
+          end
+
   (* The value of [neg] applied to an unsigned SQL numeric literal, or NONE
      unless the whole of [s] is one: digits with an optional fraction and
      exponent, or 0x hex.  As in SQLite, an integer outside the signed 64-bit
@@ -283,7 +307,7 @@ struct
           if sig' = "" orelse point < ~330 then SOME (Real (signed 0.0))
           else if point > 310 then SOME (Real (signed Real.posInf))
           else Option.map (fn r => Real (signed r))
-                 (Real.fromString ("0." ^ sig' ^ "E" ^ IntInf.toString point))
+                 (realFromString ("0." ^ sig' ^ "E" ^ IntInf.toString point))
         end
       fun decimal () =
         let

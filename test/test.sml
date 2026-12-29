@@ -376,6 +376,16 @@ struct
                  (case execRows ["CREATE TABLE n (a)", "INSERT INTO n VALUES (1e99999999999)"]
                          "SELECT a FROM n" of
                       [[Db.Real r]] => Real.== (r, Real.posInf) | _ => false)
+      (* Poly/ML 5.9.2 reads these decimals as half their value. *)
+      val () = check "reals that are powers of two"
+                 (case execRows ["CREATE TABLE n (a, b, c)",
+                                 "INSERT INTO n VALUES (9223372036854775808, 2.220446049250313e-16, \
+                                 \-9223372036854775808.0)"]
+                         "SELECT * FROM n" of
+                      [[Db.Real a, Db.Real b, Db.Real c]] =>
+                        Real.== (a, Math.pow (2.0, 63.0)) andalso Real.== (b, Math.pow (2.0, ~52.0))
+                        andalso Real.== (c, ~ (Math.pow (2.0, 63.0)))
+                    | _ => false)
       val db6 = Db.exec Db.empty "CREATE TABLE IF NOT EXISTS pets (id INTEGER)"
       val () = checkStringList "IF NOT EXISTS creates" (["pets"], Db.tables db6)
       val () = checkStringList "IF NOT EXISTS keeps an existing table"
