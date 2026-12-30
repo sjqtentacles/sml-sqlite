@@ -28,7 +28,10 @@ read path of that format, from the ground up:
   `blob`, and `text`.
 - **Schema & affinity** — the `sqlite_master` catalogue is read to discover
   tables, their root pages, and their `CREATE TABLE` text; column affinity is
-  applied when decoding rows. This matters: SQLite stores `3.0` in a `REAL`
+  applied when decoding rows. The `CREATE TABLE` text is tokenised, so
+  comments, quoted names and table-level constraints are understood, and a row
+  written before `ALTER TABLE ... ADD COLUMN` gets the column's `DEFAULT`.
+  Affinity matters: SQLite stores `3.0` in a `REAL`
   column as the integer `3`, and an `INTEGER PRIMARY KEY` column is stored as
   `NULL` with the value taken from the row's `rowid`. Both are handled.
 
@@ -45,14 +48,18 @@ single-file database, not reimplementing all of SQLite:
   text (encoding 1).
 - **`query`** understands `SELECT * FROM t` and `SELECT c1, c2 FROM t`
   (case-insensitive keywords, optional trailing `;`, column projection and
-  reordering). No `WHERE`, `JOIN`, ordering, or aggregates.
+  reordering). No `WHERE`, `JOIN`, ordering, or aggregates: any further clause
+  raises `Db`. Names ignore ASCII case and may be quoted.
 - **`exec`** is an *in-memory* statement executor for `CREATE TABLE` and
-  `INSERT ... VALUES (...)`. It mutates the model and returns a new `db` so
+  `INSERT ... VALUES (...)`. A duplicate table, an unknown column or the wrong
+  number of values raises `Db`. It mutates the model and returns a new `db` so
   that writes round-trip back through this library's own reader. It does **not**
   serialise to SQLite file bytes — there is no byte-level *writer*.
 - **Not handled**: index b-trees, overflow pages (large rows), the freelist,
-  WAL/journal files, and non-UTF-8 encodings. A row that would spill onto an
-  overflow page raises `Db`.
+  WAL/journal files, and non-UTF-8 encodings. Opening a UTF-16 database raises
+  `Db`. Virtual tables, `WITHOUT ROWID` tables, `VIRTUAL` generated columns and
+  tables with a row that spills onto an overflow page do not stop a file from
+  opening, but querying one raises `Db`.
 
 ## Install
 
@@ -127,8 +134,8 @@ sig
 end
 ```
 
-`Db` is raised (with a message) on a malformed or unsupported file, an unknown
-table/column, or an unparseable statement.
+`Db` is raised (with a message) on a malformed, truncated or unsupported file, an
+unknown table/column, or an unparseable statement.
 
 ### The SQLite varint
 
@@ -204,19 +211,89 @@ sqlite3 test/fixtures/users.db \
    INSERT INTO users VALUES(1,'alice',1.5),(2,'bob',2.25),(3,'carol',3.0);"
 ```
 
+`schema.db`, `quoted.db`, `overflow.db`, `utf16.db`, `virtual.db` and
+`partial.db` were written by SQLite 3.51.2 (through Python's `sqlite3` module), also with `page_size=512`,
+from this SQL:
+
+```sql
+-- schema.db
+CREATE TABLE kv(key TEXT, value TEXT);
+INSERT INTO kv VALUES('a','b');
+CREATE TABLE negid(id INTEGER PRIMARY KEY, n);
+INSERT INTO negid VALUES(-9223372036854775808,4),(-1,5),(9223372036854775807,6);
+CREATE TABLE aff(x REAL CONSTRAINT pos CHECK (x>0), y REAL REFERENCES points(z) ON DELETE SET DEFAULT, z INTEGER);
+INSERT INTO aff VALUES(3.0,4.0,5);
+CREATE TABLE key1(id INTEGER, name TEXT, PRIMARY KEY(id));
+INSERT INTO key1 VALUES(7,'a');
+CREATE TABLE key2(id INTEGER PRIMARY  
+  KEY, name TEXT);
+INSERT INTO key2 VALUES(8,'b');
+CREATE TABLE key3(id INTEGER PRIMARY KEY DESC, name TEXT);
+INSERT INTO key3 VALUES(NULL,'c');
+CREATE TABLE key4(id INTEGER, name TEXT, PRIMARY KEY(id, name));
+INSERT INTO key4 VALUES(NULL,'d');
+CREATE TABLE gen(a INTEGER, v INTEGER AS (a+1), s INTEGER GENERATED ALWAYS AS (a*2) STORED, b REAL);
+INSERT INTO gen(a,b) VALUES(3,4.0);
+CREATE TABLE dflt(a INTEGER);
+INSERT INTO dflt VALUES(1);
+ALTER TABLE dflt ADD COLUMN c INTEGER DEFAULT 7;
+ALTER TABLE dflt ADD COLUMN d TEXT DEFAULT 'it''s';
+ALTER TABLE dflt ADD COLUMN e REAL DEFAULT -2;
+ALTER TABLE dflt ADD COLUMN f TEXT DEFAULT 1.50;
+ALTER TABLE dflt ADD COLUMN g DEFAULT (x'00FF');
+ALTER TABLE dflt ADD COLUMN h;
+INSERT INTO dflt VALUES(2,NULL,'z',1.5,'q',NULL,9);
+
+-- quoted.db
+CREATE TABLE odd(
+  -- the id
+  id INTEGER PRIMARY KEY, /* a, b */
+  "first name" TEXT DEFAULT 'x,(y',
+  [b,c] REAL);
+INSERT INTO odd VALUES(1,'a',2.0);
+
+-- overflow.db (the second row spills; 'a' x 440 stands for 440 letters)
+CREATE TABLE t(a TEXT);
+INSERT INTO t VALUES('a' x 440), ('b' x 478);
+
+-- utf16.db
+PRAGMA encoding='UTF-16le';
+CREATE TABLE t(a TEXT);
+INSERT INTO t VALUES('hi');
+
+-- virtual.db
+CREATE TABLE t(a REAL);
+INSERT INTO t VALUES(3.0);
+CREATE VIRTUAL TABLE f USING fts5(body);
+INSERT INTO f VALUES('hello');
+
+-- partial.db (two of its four tables cannot be decoded)
+CREATE TABLE ok(a INTEGER);
+INSERT INTO ok VALUES(1);
+CREATE TABLE spill(a TEXT);
+INSERT INTO spill VALUES('a' x 440), ('b' x 478);
+CREATE TABLE odd(a INTEGER);
+INSERT INTO odd VALUES(1);
+ALTER TABLE odd ADD COLUMN c INTEGER DEFAULT (CAST('5' AS INTEGER));
+CREATE TABLE zero(a INTEGER);
+INSERT INTO zero VALUES(1);
+ALTER TABLE zero ADD COLUMN r REAL DEFAULT -0.0;
+```
+
 Coverage includes hand-checked SQLite varint vectors and round trips (including
 the 9-byte boundary and `2^64 - 1`), the file header and page size, the full
 serial-type codec (`int8/16/24/32/48/64`, `float64`, `blob`, `text`, `NULL`),
 `INTEGER PRIMARY KEY` rowid aliasing, `REAL`-affinity integer storage, interior
-b-tree traversal across a multi-page (200-row) table, SQL projection, and the
-in-memory `exec` round-trip.
+b-tree traversal across a multi-page (200-row) table, `CREATE TABLE` forms,
+unsupported and corrupt files, SQL projection, rejected SQL, and the in-memory
+`exec` round-trip.
 
 ```sh
 make test        # MLton
 make test-poly   # Poly/ML
 ```
 
-Both compilers report `55 passed, 0 failed`, with byte-identical output.
+Both compilers report `137 passed, 0 failed`, with byte-identical output.
 
 ## Layout
 
